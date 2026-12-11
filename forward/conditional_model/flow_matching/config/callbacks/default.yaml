@@ -3,3 +3,5 @@ wandb_kwargs:
   entity: "haematopoiesis-cambridge"
 metrics: ["r_squared", "energy_distance", "maximum_mean_discrepancy", "wasserstein_distance", "sinkhorn_divergence"]
 save_model: True
+# drop the embedded training data before saving (inference-only checkpoint, ~1 GB instead of >100 GB)
+slim_checkpoint: False

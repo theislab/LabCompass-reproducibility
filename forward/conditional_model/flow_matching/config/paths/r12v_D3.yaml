@@ -1,0 +1,5 @@
+# R1.2.v (frozen vs re-selected configuration): stage D3 training data without the hold-out designs.
+# Written by scripts/revisions/R1.2v_write_holdout_data.py; checkpoints and logs go to the revisions folder.
+dump_dir: "${oc.env:REPO_ROOT}/project_folder/revisions/R1.2_v_fixed_config/checkpoints/${oc.env:R12V_RUN_TAG,default}/D3/${now:%Y-%m-%d}_${now:%H-%M-%S}"
+h5ad_path: "${oc.env:REPO_ROOT}/project_folder/revisions/R1.2_v_fixed_config/data/D3/adata_train.h5ad"
+log_dir: "${oc.env:REPO_ROOT}/project_folder/revisions/R1.2_v_fixed_config/logs/${oc.env:R12V_RUN_TAG,default}/D3/${now:%Y-%m-%d}_${now:%H-%M-%S}"

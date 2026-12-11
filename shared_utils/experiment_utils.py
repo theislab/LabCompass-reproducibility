@@ -63,6 +63,16 @@ def get_forward_model(
     if logger is not None:
         logger.info(f"Model loaded!\n{target_prediction_model.target_prediction_model}")
 
+    # a slim checkpoint is stored on the CPU (checkpoint_utils.strip_model); put the response model on the
+    # classifier's device so that the two halves of the forward model agree. No-op for full checkpoints.
+    fm_device = torch.device(str(perturbation_response_prediction_model.device))
+    clf_device = torch.device(str(target_prediction_model.device))
+    if fm_device.type != clf_device.type:
+        from checkpoint_utils import move_model
+        moved = move_model(perturbation_response_prediction_model, clf_device)
+        if logger is not None:
+            logger.info(f"Response model moved to the classifier's device {clf_device}: {moved}")
+
 
     # 0.2 Inverse Z-normalization from perturbation response prediction model
     if logger is not None:

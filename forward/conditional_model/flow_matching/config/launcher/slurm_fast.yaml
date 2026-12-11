@@ -1,0 +1,20 @@
+# @package _global_
+# As `slurm`, but restricted to the fast GPUs (H100 80GB or B300).
+# The generic `gres: gpu:1` of `slurm` also matches a100_3g.20gb MIG slices, which run the flow-matching
+# training roughly 10x slower, so that 2M steps do not fit in the gpu_normal wall time of 1 day. The node
+# features `h100_80gb` and `b300` select full GPUs and make the trials of one search comparable in runtime.
+
+defaults:
+  - override /hydra/launcher: submitit_slurm
+
+hydra:
+  launcher:
+    partition: gpu_p
+    qos: gpu_normal
+    cpus_per_task: 6
+    mem_gb: 320
+    gres: gpu:1
+    timeout_min: 1440
+    array_parallelism: 10
+    additional_parameters:
+      constraint: "h100_80gb|b300"

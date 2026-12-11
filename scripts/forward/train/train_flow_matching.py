@@ -1,10 +1,13 @@
 import os
+import json
 import logging
+import math
+import subprocess
 import sys
 import traceback
 
 import hydra
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 import torch
 
 from labcompass.config import NeuralVelocityFieldConfig
@@ -34,6 +37,36 @@ activation_functions = {}
 optimizers = {}
 schedulers = {}
 state_transforms = {}
+DEFAULT_SELECTION_METRIC = "all_conditions_wasserstein_distance"
+
+
+class RecordingMetricsCallBack(MetricsCallBack):
+    """MetricsCallBack that also keeps the pooled ("all_conditions") metrics of every validation step,
+    so that the run can report its score to the sweeper and in its run summary. Computation is unchanged."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.history = []
+
+    def run_on_valid_step(self, predictions_dict):
+        metrics = super().run_on_valid_step(predictions_dict)
+        record = {}
+        for key, value in metrics.items():
+            if key.startswith("all_conditions_"):
+                try:
+                    record[key] = float(value)
+                except (TypeError, ValueError):
+                    pass
+        self.history.append(record)
+        return metrics
+
+
+def git_commit(path) -> str | None:
+    try:
+        return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+    except Exception:
+        return None
 
 
 @hydra.main(
@@ -148,7 +181,7 @@ def main(config: DictConfig):
         config=config,
         **resolve_omegaconf_to_dictionary(config.callbacks.wandb_kwargs),
     )
-    metrics_callback = MetricsCallBack(
+    metrics_callback = RecordingMetricsCallBack(
         config.callbacks.metrics,
         state_transforms=state_transforms.get(config.training.state_transforms, None),
     )
@@ -180,15 +213,31 @@ def main(config: DictConfig):
     )
     logger.info("Model trained!")
 
+    # score of the run: last pooled validation value of the selection metric (returned to the sweeper)
+    selection_metric = config.get("optimized_metric", DEFAULT_SELECTION_METRIC)
+    values = [h[selection_metric] for h in metrics_callback.history if selection_metric in h]
+    score = values[-1] if values else math.inf
+    if not values:
+        logger.warning(f"No validation value of {selection_metric} was recorded; returning inf.")
+    logger.info(f"Selection metric {selection_metric}: {score}")
+
     # model 7. save results (optional)
+    slim = bool(config.callbacks.get("slim_checkpoint", False))
+    checkpoint_path = None
     if config.callbacks.save_model:
         # creating logging folder
         logger.info(f"Preparing output directories...")
         if not os.path.exists(config.paths.dump_dir):
-            os.mkdir(config.paths.dump_dir)
+            os.makedirs(config.paths.dump_dir)
             logger.info(f"Dump dir created at {config.paths.dump_dir}.")
         else:
             logger.warning(f"Dump dir {config.paths.dump_dir} alrerady exists.")
+
+        # optionally drop the embedded training data, keeping only what inference needs
+        if slim:
+            from checkpoint_utils import strip_model
+            cleared = strip_model(flow_matching)
+            logger.info(f"Slim checkpoint: cleared {cleared}")
 
         # dumping model
         logger.info("Saving the trained model...")
@@ -196,8 +245,28 @@ def main(config: DictConfig):
             config.paths.dump_dir,
             model_prefix=wandb_callback.run_name,
         )
+        checkpoint_path = os.path.join(
+            config.paths.dump_dir, f"{wandb_callback.run_name}_{flow_matching.__class__.__name__}.pkl")
         logger.info("Model dumped and run finished!")
-    return 0
+
+    # run summary next to the checkpoint (or in the log dir), used for automatic configuration selection
+    summary_dir = config.paths.dump_dir if config.callbacks.save_model else config.paths.log_dir
+    os.makedirs(summary_dir, exist_ok=True)
+    summary = {
+        "run_name": wandb_callback.run_name,
+        "selection_metric": selection_metric,
+        "score": score,
+        "validation_history": metrics_callback.history,
+        "checkpoint": checkpoint_path,
+        "slim_checkpoint": slim,
+        "h5ad_path": str(config.paths.h5ad_path),
+        "git_commit": git_commit(REPO_ROOT),
+        "config": OmegaConf.to_container(config, resolve=True),
+    }
+    with open(os.path.join(summary_dir, f"{wandb_callback.run_name}_run_summary.json"), "w") as fp:
+        json.dump(summary, fp, indent=2, default=str)
+    logger.info(f"Run summary written to {summary_dir}")
+    return score
 
 
 if __name__ == "__main__":

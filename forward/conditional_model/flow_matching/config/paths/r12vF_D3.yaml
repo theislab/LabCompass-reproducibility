@@ -1,0 +1,5 @@
+# R1.2.v final version (D2 and D2.5 merged; D3 = paper D3 + 259 + loop-3 proposals 270-275). Run tag from R12V_RUN_TAG.
+# Stage D3 training data: data_final/D3 (screen hold-out designs kept, as arm C).
+dump_dir: "${oc.env:REPO_ROOT}/project_folder/revisions/R1.2_v_fixed_config/checkpoints/${oc.env:R12V_RUN_TAG,default}/D3/${now:%Y-%m-%d}_${now:%H-%M-%S}"
+h5ad_path: "${oc.env:REPO_ROOT}/project_folder/revisions/R1.2_v_fixed_config/data_final/D3/adata_train.h5ad"
+log_dir: "${oc.env:REPO_ROOT}/project_folder/revisions/R1.2_v_fixed_config/logs/${oc.env:R12V_RUN_TAG,default}/D3/${now:%Y-%m-%d}_${now:%H-%M-%S}"

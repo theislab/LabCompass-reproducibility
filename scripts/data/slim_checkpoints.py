@@ -15,7 +15,6 @@ import hashlib
 import json
 import os
 import sys
-from types import SimpleNamespace
 from pathlib import Path
 
 import cloudpickle
@@ -24,6 +23,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 os.environ["REPO_ROOT"] = str(REPO_ROOT)
 sys.path.insert(0, str(REPO_ROOT / "shared_utils"))
+from checkpoint_utils import strip_model  # noqa: E402
 
 CONFIG_DIR = REPO_ROOT / "inverse/loss_guidance/config/paths"
 
@@ -76,113 +76,6 @@ def _force_cpu_load() -> None:
 
     load_on_cpu._cpu_forced = True
     torch.load = load_on_cpu
-
-
-def strip_model(model) -> list[str]:
-    """Drops everything that exists only for training. Returns what was cleared.
-
-    The training arrays are reachable from several attributes at once
-    (`train_data`, `data_manager.adata`, and the dataloaders), and cloudpickle
-    keeps the data alive if *any* of them still points at it, so all must go.
-    `predict` falls back to `validation_dataloader.batch_size`, so each
-    dataloader is replaced by a stand-in carrying just that.
-    """
-    cleared = []
-
-    # The pipeline reads three things out of the "training" data:
-    #   adata.uns  -> z-normalisation params (get_forward_model)
-    #   adata.obs  -> cell-type labels (every inverse entry point)
-    #   data.perturbation_covariates -> the condition key (loss guidance)
-    # Those are metadata; the cell matrices are the bulk and are what goes.
-    train_data = getattr(model, "train_data", None)
-    if train_data is not None:
-        adata = getattr(train_data, "adata", None)
-        if adata is not None:
-            import anndata as ad
-
-            # only the label columns are ever read (obs[cell_type_column]);
-            # the numeric protocol columns are bulk and are published with the data
-            labels = adata.obs.select_dtypes(exclude="number")
-            train_data.adata = ad.AnnData(obs=labels.copy(), uns=dict(adata.uns))
-            cleared.append(
-                f"train_data.adata X/obsm/layers/numeric-obs "
-                f"(kept {len(labels.columns)} label cols of {len(adata.obs.columns)}, {adata.n_obs} rows)"
-            )
-
-        inner = getattr(train_data, "data", None)
-        for field in list(vars(train_data)):
-            if field in ("adata", "data"):
-                continue
-            value = getattr(train_data, field, None)
-            if value is None:
-                continue
-            # `perturbation_covariates` is derived from this dict's keys, so the
-            # keys stay and only the arrays go
-            if field == "perturbation_data" and isinstance(value, dict):
-                setattr(train_data, field, {k: None for k in value})
-                cleared.append(f"train_data.{field} values (kept {len(value)} keys)")
-            else:
-                setattr(train_data, field, None)
-                cleared.append(f"train_data.{field}")
-
-        if inner is not None:
-            inner_adata = getattr(inner, "adata", None)
-            if inner_adata is not None:
-                inner.adata = None
-                cleared.append("train_data.data.adata")
-            for field in list(vars(inner)):
-                if field in ("adata", "perturbation_covariates"):
-                    continue
-                value = getattr(inner, field, None)
-                if value is None:
-                    continue
-                if field == "perturbation_data" and isinstance(value, dict):
-                    setattr(inner, field, {k: None for k in value})
-                    cleared.append(f"train_data.data.{field} values (kept {len(value)} keys)")
-                else:
-                    setattr(inner, field, None)
-                    cleared.append(f"train_data.data.{field}")
-
-    validation = getattr(model, "validation_data", None)
-    if validation:
-        model.validation_data = {} if isinstance(validation, dict) else None
-        cleared.append("validation_data")
-
-    manager = getattr(model, "data_manager", None)
-    if manager is not None:
-        # the manager and each of its schemas hold their own reference to the
-        # same AnnData; every one of them has to go or the data stays pickled
-        holders = [("data_manager", manager)]
-        holders += [(f"data_manager.{n}", getattr(manager, n, None)) for n in vars(manager)]
-        for label, holder in holders:
-            if holder is not None and getattr(holder, "adata", None) is not None:
-                holder.adata = None
-                cleared.append(f"{label}.adata")
-
-    for name in list(vars(model)):
-        value = getattr(model, name, None)
-        if value is None:
-            continue
-        if "dataloader" in name:
-            # keep batch_size, which predict() reads when none is passed
-            setattr(model, name, SimpleNamespace(batch_size=getattr(value, "batch_size", None)))
-            cleared.append(f"{name} (kept batch_size)")
-        elif "trainer" in name:
-            setattr(model, name, None)
-            cleared.append(name)
-
-    # the weights are unpickled onto the CPU, so the declared device has to
-    # match or the model is internally inconsistent; users move it to GPU
-    import torch
-
-    if getattr(model, "device_id", None) not in (None, "cpu"):
-        model.device_id = "cpu"
-        cleared.append("device_id -> cpu")
-    if getattr(model, "device", None) is not None and str(model.device) != "cpu":
-        model.device = torch.device("cpu")
-        cleared.append("device -> cpu")
-
-    return cleared
 
 
 def process(source: Path, destination: Path, dry_run: bool) -> dict:
