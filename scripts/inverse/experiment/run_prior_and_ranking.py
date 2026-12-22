@@ -25,10 +25,6 @@ logger = logging.getLogger(__name__)
 
 
 ROOT_DIR = str(REPO_ROOT)
-NON_LINEARITIES_REGISTRY = {
-    "identity": torch.nn.Identity,
-    "relu": torch.nn.ReLU
-}
 
 
 @hydra.main(
@@ -41,8 +37,6 @@ def main(config: DictConfig) -> float:
     # ---------------------------------------------------------------
     # Import modules
     sys.path.insert(0, os.path.join(ROOT_DIR, "shared_utils"))
-    from lambda_schedulers import schedulers_dict
-    from loss_guidance import LossGuidedFlow
     from train_utils import resolve_omegaconf_to_dictionary
     from experiment_utils import (
         create_dir,
@@ -50,10 +44,7 @@ def main(config: DictConfig) -> float:
         generate_with_condition,
         flatten_conf,
         get_transformed_data,
-        get_target_dict,
-        get_loss_fn,
     )
-    from inverse_utils import loss_fn_factory
     from data_utils import get_protocol_tranformations
     from plot_utils import plot_loss_history, plot_heatmap
 
@@ -83,14 +74,6 @@ def main(config: DictConfig) -> float:
     prior_flow = FlowMatchingWithScore.load(config.paths.prior_flow_path)
     logger.info(f"Prior Flow ready!\n{prior_flow.velocity_field}")
 
-    # Optional (Load Prior Flow Map)
-    if hasattr(config.paths, "prior_flow_map_path") and config.paths.prior_flow_map_path:
-        logger.info(f"Loading Prior Flow Map Model from {config.paths.prior_flow_map_path}")
-        prior_fm = FlowMap.load(config.paths.prior_flow_map_path)
-        logger.info(f"Prior Flow Map!\n{prior_fm.flow_map}")
-    else:
-        prior_fm = None
-
     # ---------------------------------------------------------------
     # ---- Prior generation
     # ---------------------------------------------------------------
@@ -100,7 +83,8 @@ def main(config: DictConfig) -> float:
         {},
         batch_size=config.sampling.N,
         num_time_steps=config.sampling.num_time_steps,
-        solver_kwargs=solver_kwargs
+        solver_kwargs=solver_kwargs,
+        return_trajectory=True,
     ).detach().cpu().numpy()
     samples = trajectory[-1]
     trajectory = np.permute_dims(trajectory, (1, 0, 2)) # Permute dims for plotting functions
@@ -114,40 +98,13 @@ def main(config: DictConfig) -> float:
     ct_le.fit(ct_values)
     classes = ct_le.classes_.tolist()
 
-    # Define loss function
-    logger.info(f"Preparing loss function (Cross-Entropy)...")
-    loss_fns = get_loss_fn(config)
-    logger.info(f"Loss function ready!\n{loss_fns}")
-
-    # Define target for current cell type
-    logger.info(f"Preparing target value for cell type {config.sampling.target_cell_type}...")
-    target = get_target_dict(
-        config,
-        classes,
-        config.loss.cell_type_column,
-        forward_model.forward_model.device
-    )
-    logger.info(f"Target ready!\n{target}")
-
-    # Initialize non linearity
-    logger.info(f"Initializing non linearity {config.non_linearity.non_linearity_id}...")
-    non_linearity_class = NON_LINEARITIES_REGISTRY.get(config.non_linearity.non_linearity_id, None)
-    if non_linearity_class is None:
-        msg = f"Non linearity {config.non_linearity.non_linearity_id} not valid"
-        raise ValueError(msg)
-    non_linearity = non_linearity_class(**resolve_omegaconf_to_dictionary(config.non_linearity.non_linearity_kwargs))
-    logger.info(f"Non linearity initialized!\n{non_linearity}")
-
-    # compile loss function
-    logger.info(f"Compiling final loss function for current cell type...")
-    compute_loss, noise = loss_fn_factory(
-        loss_fns,
-        config,
-        target,
-        non_linearity,
-        forward_model,
-    )
-    logger.info(f"Loss function compiled!")
+    noise = forward_model.forward_model.noise_distribution(
+        (
+            config.sampling.N,
+            config.loss_guidance.num_forward_pass_per_sample,
+            forward_model.forward_model.velocity_field.config.flow_dim
+        )
+    ).squeeze(dim=0).to(forward_model.forward_model.device)
 
     fwd_query_res_dict = generate_with_condition(
         samples,
@@ -165,10 +122,7 @@ def main(config: DictConfig) -> float:
     # ---- Persistence ----------------------------------------------
     # ---------------------------------------------------------------
     # Define paths directories
-    ct_string = config.sampling.target_cell_type
-    ct_safe_string = ct_string.replace("/", ":") # cell type dir
-    ct_dir = os.path.join(config.paths.dump_dir, ct_safe_string) # cell type dir
-    run_dir = os.path.join(ct_dir, run_id) # run dir
+    run_dir = os.path.join(config.paths.dump_dir, run_id) # run dir
     plots_dir = os.path.join(run_dir, "plots") # plots dir
     config_path = os.path.join(run_dir, "config.yaml")
     inverse_results_path = os.path.join(run_dir, "inverse_results.npz")
@@ -177,8 +131,6 @@ def main(config: DictConfig) -> float:
     # loss_history_plot_path = os.path.join(plots_dir, "loss_history.svg")
     logger.info(
         f"Creating dump directories for: \n"
-        f"\t Note: Cell type indentifier changed from \"{ct_string}\" to {ct_safe_string}.\n"
-        f"\t Dump directory for cell type will be created at {ct_dir}.\n"
         f"\t Dump directory for run will be created at {run_dir}.\n"
         f"\t Dump directory for run plots will be created at {plots_dir}.\n"
         f"\t Configuration will be dumped at {config_path}.\n"
@@ -189,7 +141,6 @@ def main(config: DictConfig) -> float:
 
     # Create directories
     create_dir(config.paths.dump_dir, logger=logger) # base dir
-    create_dir(ct_dir, logger=logger) # cell type dir
     create_dir(run_dir, logger=logger) # run dir
     create_dir(plots_dir, logger=logger) # plots dir
     logger.info("All the directories have been successfully created!")
@@ -289,7 +240,7 @@ def main(config: DictConfig) -> float:
     samples_df["fwd_results_path"] = fwd_results_path
     
     # handle index
-    samples_df.index = samples_df.index.map(lambda e: f"{ct_string}:{run_id}:{e}")
+    samples_df.index = samples_df.index.map(lambda e: f"{run_id}:{e}")
     samples_df.index.name = "sample_id"
     logger.info(
         f"Post-processed data frame ready:\n"
@@ -306,7 +257,7 @@ def main(config: DictConfig) -> float:
     plot_heatmap(
         plots_dir,
         classes,
-        ct_string,
+        "Prior samples",
         {k: v.detach().cpu().numpy() if isinstance(v, torch.Tensor) else v for k, v in fwd_query_res_dict.items()},
         {k: v.detach().cpu().numpy() if isinstance(v, torch.Tensor) else v for k, v in inverse_res_dict.items()},
         config_container["annotation"],
@@ -323,7 +274,7 @@ def main(config: DictConfig) -> float:
     plot_heatmap(
         plots_dir,
         classes,
-        ct_string,
+        "Prior samples",
         {k: v.detach().cpu().numpy() if isinstance(v, torch.Tensor) else v for k, v in fwd_query_res_dict.items()},
         {k: v.detach().cpu().numpy() if isinstance(v, torch.Tensor) else v for k, v in inverse_res_dict.items()},
         config_container["annotation"],
