@@ -282,3 +282,72 @@ def loss_fn_factory_marker_opt(
         return loss
 
     return _compute_loss, noise
+
+
+def sample_posterior_repeated(guided_flow, config, loss_fn, lambda_scheduler,
+                              n_repeats=4):
+    """
+    Repeat guided posterior sampling n_repeats times and concatenate results.
+
+    Parameters
+    ----------
+    guided_flow : object
+        Guided flow model exposing `.sample_posterior(...)`.
+    config : omegaconf / dict-like
+        Must expose `config.sampling.N`, `config.sampling.num_time_steps`,
+        `config.sampling.solver_kwargs`.
+    loss_fn : callable
+        Loss passed to `guided_flow.sample_posterior` as the `compute_loss_*`
+        argument (e.g. `compute_loss_linear`).
+    lambda_scheduler : callable
+        Passed to `guided_flow.sample_posterior` as `lambda_scheduler`.
+    n_repeats : int
+        Number of sampling repeats.
+
+    Returns
+    -------
+    trajectory_lin_all : np.ndarray
+    loss_lin_all       : np.ndarray
+    lambda_lin_all     : np.ndarray
+    samples_lin_all    : np.ndarray
+    candidates_lin_all : pd.DataFrame
+    """
+    trajectory_lin_all = []
+    loss_lin_all       = []
+    lambda_lin_all     = []
+    samples_lin_all    = []
+    candidates_lin_all = []
+
+    for rep in range(n_repeats):
+        trajectory_lin, loss_lin, lambda_lin = guided_flow.sample_posterior(
+            config.sampling.N,
+            loss_fn,
+            lambda_scheduler=lambda_scheduler,
+            num_time_steps=config.sampling.num_time_steps,
+            solver_kwargs=resolve_omegaconf_to_dictionary(config.sampling.solver_kwargs),
+        )
+
+        samples_lin    = np.maximum(np.expm1(trajectory_lin[-1]), 0)
+        candidates_lin = pd.DataFrame(samples_lin, columns=PROTOCOL_COLS)
+
+        # Accumulate per-repeat results
+        trajectory_lin_all.append(trajectory_lin)
+        loss_lin_all.append(loss_lin.detach().cpu().numpy())
+        lambda_lin_all.append(lambda_lin.detach().cpu().numpy())
+        samples_lin_all.append(samples_lin)
+        candidates_lin_all.append(candidates_lin)
+
+    # Concatenate after the loop
+    trajectory_lin_all = np.concatenate(trajectory_lin_all, axis=0)
+    loss_lin_all       = np.concatenate(loss_lin_all, axis=0)
+    lambda_lin_all     = np.concatenate(lambda_lin_all, axis=0)
+    samples_lin_all    = np.concatenate(samples_lin_all, axis=0)
+    candidates_lin_all = pd.concat(candidates_lin_all, ignore_index=True)
+
+    return (
+        trajectory_lin_all,
+        loss_lin_all,
+        lambda_lin_all,
+        samples_lin_all,
+        candidates_lin_all,
+    )
