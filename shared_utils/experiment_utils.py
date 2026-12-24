@@ -771,3 +771,19 @@ def get_unique_conds(adata, protocol_cols):
         cond = real_conds[mask][0]   # all cells in same exp share the same condition
         real_matrix.append(cond)
     return np.array(real_matrix)
+
+
+def get_unique_conditions_and_phenotype(adata, protocol_columns, classes):
+    for col in protocol_columns:
+        adata.obs[col] = adata.obs[col].astype(float)
+    raw_full = adata.obs[protocol_columns].values  # shape (n_cells_full, n_protocols)
+    unique_raw, cond_id_full = np.unique(raw_full, axis=0, return_inverse=True)
+    n_conditions = unique_raw.shape[0]
+    print(f"Found {n_conditions} unique raw conditions")
+
+    # These are already stored in adata_phi.obsm[protocol_obsm_key] for each cell.
+    # We'll take the first cell of each condition as representative.
+    unique_cond_list = list(range(n_conditions))
+    obs_props = get_observed_proportions_aligned(adata, cond_id_full, unique_cond_list, classes)
+
+    return np.log1p(unique_raw), obs_props.values
