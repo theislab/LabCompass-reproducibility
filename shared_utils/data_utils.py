@@ -1,11 +1,12 @@
 from collections.abc import Callable, Sequence
+import json
 import logging
 import sys
 from typing import Literal
 
 from anndata import AnnData
 import numpy as np
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 import pandas as pd
 import scanpy as sc
 from scipy.linalg import cholesky
@@ -478,6 +479,23 @@ def get_adata_splits(
     logger.info("Reading data...")
     adata = sc.read_h5ad(config.paths.h5ad_path)
     logger.info(f"Data read! {adata}")
+
+    # Data 0b. optional design filter: train on a subset of the designs the file holds, named by a JSON
+    # manifest with a "designs" list. Absent from every existing configuration, so this is a no-op unless
+    # a run sets data.keep_designs_json explicitly (used by the R2 subsampling / loop-replay experiment,
+    # which trains on shrinking subsets of the initial screen without materialising a file per subset).
+    keep_json = OmegaConf.select(config, "data.keep_designs_json", default=None)
+    if keep_json:
+        want = {int(d) for d in json.loads(Path(keep_json).read_text())["designs"]}
+        if "experiment_number" not in adata.obs:
+            raise ValueError("data.keep_designs_json needs an 'experiment_number' column in adata.obs")
+        nums = adata.obs["experiment_number"].astype(int)
+        missing = sorted(want - set(nums))
+        if missing:
+            raise ValueError(f"designs named by {keep_json} are absent from "
+                             f"{config.paths.h5ad_path}: {missing}")
+        adata = adata[nums.isin(want).values].copy()
+        logger.info(f"Design filter from {keep_json}: kept {len(want)} designs, {adata.n_obs} cells")
 
     # Data 1. annotate perturbation data
     logger.info("Annotating perturbation data...")

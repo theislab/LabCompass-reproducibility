@@ -1,0 +1,7 @@
+# R2 subsampling / loop-replay experiment. The training file is the ORIGINAL R1.2.v stage file named by
+# R2SUB_SOURCE; the designs to train on are selected at load time from the manifest passed as
+# data.keep_designs_json, so no per-subsample copy of the data is written.
+# R2SUB_TAG is N<size>_d<draw>, R2SUB_STEP is the replay step.
+dump_dir: "${oc.env:REPO_ROOT}/project_folder/revisions/R2_subsampling/checkpoints/${oc.env:R2SUB_TAG}/${oc.env:R2SUB_STEP}/${now:%Y-%m-%d}_${now:%H-%M-%S}"
+h5ad_path: "${oc.env:R2SUB_SOURCE}"
+log_dir: "${oc.env:REPO_ROOT}/project_folder/revisions/R2_subsampling/logs/${oc.env:R2SUB_TAG}/${oc.env:R2SUB_STEP}/${now:%Y-%m-%d}_${now:%H-%M-%S}"

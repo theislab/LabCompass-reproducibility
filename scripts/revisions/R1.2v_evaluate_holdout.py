@@ -163,6 +163,12 @@ def main():
                     help="per-cell-type metrics subsample at most this many cells per side")
     ap.add_argument("--designs", default=None,
                     help="comma-separated test designs to evaluate (default: every design in the test file)")
+    ap.add_argument("--models-json", default=None,
+                    help="evaluate exactly the models listed in this JSON file instead of discovering them "
+                         "under <root>/selection/arm*/<stage>/best_config.json. A list of objects with keys "
+                         "arm, stage, run_name, checkpoint (the R2 subsampling experiment uses it to score "
+                         "models laid out by tag/step rather than by arm/stage). Absent from every existing "
+                         "launcher, so the default path is unchanged.")
     ap.add_argument("--require-complete", action="store_true",
                     help="fail unless every arm/stage of the experiment has a selection")
     a = ap.parse_args()
@@ -173,15 +179,26 @@ def main():
     rng = np.random.default_rng(0)
     ct_rng = np.random.default_rng(1)   # per-cell-type subsampling only: leaves rng's stream untouched
 
-    models = models_to_evaluate(a.root, a.arms.split(","), a.stages.split(","))
-    expected = [("A", s) for s in STAGES] + [("B", s) for s in STAGES[1:]]
-    missing = [f"arm{x}/{s}" for x, s in expected if not any(m["arm"] == x and m["stage"] == s for m in models)]
-    if missing:
-        msg = f"missing selections: {missing}"
-        if a.require_complete:
-            raise SystemExit(f"ERROR: {msg}. The protocol evaluates the hold-out only once all trainings "
-                             f"are finished; rerun without --require-complete only for a partial check.")
-        log.warning(msg)
+    if a.models_json:
+        models = json.load(open(a.models_json))
+        need = {"arm", "stage", "run_name", "checkpoint"}
+        for m in models:
+            if not need <= set(m):
+                raise SystemExit(f"--models-json entry missing {sorted(need - set(m))}: {m}")
+            if not Path(m["checkpoint"]).exists():
+                raise SystemExit(f"checkpoint missing: {m['checkpoint']}")
+        log.info(f"models taken from {a.models_json}; selection discovery and the completeness "
+                 f"check are skipped")
+    else:
+        models = models_to_evaluate(a.root, a.arms.split(","), a.stages.split(","))
+        expected = [("A", s) for s in STAGES] + [("B", s) for s in STAGES[1:]]
+        missing = [f"arm{x}/{s}" for x, s in expected if not any(m["arm"] == x and m["stage"] == s for m in models)]
+        if missing:
+            msg = f"missing selections: {missing}"
+            if a.require_complete:
+                raise SystemExit(f"ERROR: {msg}. The protocol evaluates the hold-out only once all trainings "
+                                 f"are finished; rerun without --require-complete only for a partial check.")
+            log.warning(msg)
     log.info(f"evaluating {len(models)} models: " + ", ".join(f"arm{m['arm']}/{m['stage']}" for m in models))
 
     bands = pd.read_csv(a.bands_csv).set_index("design")["band"].to_dict()
