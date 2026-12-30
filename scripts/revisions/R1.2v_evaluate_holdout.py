@@ -179,6 +179,7 @@ def main():
     rng = np.random.default_rng(0)
     ct_rng = np.random.default_rng(1)   # per-cell-type subsampling only: leaves rng's stream untouched
 
+    missing = []            # reported in the run metadata; stays empty when --models-json is used
     if a.models_json:
         models = json.load(open(a.models_json))
         need = {"arm", "stage", "run_name", "checkpoint"}

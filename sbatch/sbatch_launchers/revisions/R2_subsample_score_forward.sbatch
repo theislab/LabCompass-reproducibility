@@ -16,10 +16,15 @@
 # Uses R1.2v_evaluate_holdout.py unchanged except for --models-json, so the metrics are the
 # same code and the same scale as the R1.2.v evaluation.
 #
-# Usage: sbatch R2_subsample_score_forward.sbatch [seeds] [out-subdir]
+# Run in chunks (CHUNK=0..3): a transient filesystem error on one model otherwise discards the
+# whole run, since the script writes its tables only at the end. One chunk is one or two subsets;
+# the NN baseline and noise floor are recomputed per chunk and are identical across them.
+#
+# Usage: sbatch R2_subsample_score_forward.sbatch [seeds] [out-subdir]   (CHUNK=n to select a chunk)
 set -euo pipefail
 SEEDS=${1:-0,1,2}
-OUTSUB=${2:-forward_evaluation}
+CHUNK=${CHUNK:-}
+OUTSUB=${2:-forward_evaluation${CHUNK:+_chunk$CHUNK}}
 if [ -n "${SLURM_JOB_ID:-}" ]; then
     SCRIPT_PATH="$(scontrol show job "$SLURM_JOB_ID" | awk -F= '/Command=/{print $2; exit}' | awk '{print $1}')"
 else
@@ -37,7 +42,7 @@ PY=/home/icb/alessandro.palma/miniconda3/envs/sc_exp_design_12/bin/python
 CLF="$R/classifier/checkpoints/2026-12-04_12-45-57/copper-glitter-1_TargetPredictionModel.pkl"
 TEST_H5AD="$R/data/test_lpho015/adata_prospective.h5ad"
 BANDS_CSV="$R/data/test_lpho015/bands_lpho015.csv"
-MODELS="$S/scoring/models.json"
+MODELS="$S/scoring/models${CHUNK:+_chunk$CHUNK}.json"
 NN_TABLE="$S/scoring/nn_baseline_table_r2.csv"
 NN_SRC="$R/data_final/D3/adata_train.h5ad"
 for f in "$CLF" "$TEST_H5AD" "$BANDS_CSV" "$MODELS" "$NN_TABLE" "$NN_SRC"; do
